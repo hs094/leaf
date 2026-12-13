@@ -75,6 +75,28 @@ fn invalid_config_is_reported_before_document_loading() {
 }
 
 #[test]
+fn config_check_validates_board_colors() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("config/leaf/config.toml");
+    fs::write(
+        &path,
+        "[board]\nbackground = \"#ffffff\"\nforeground = \"#1e1e1e\"",
+    )
+    .unwrap();
+    let output = fixture.leaf().args(["config", "check"]).output().unwrap();
+    assert!(output.status.success());
+
+    for key in ["background", "foreground"] {
+        fs::write(&path, format!("[board]\n{key} = \"invalid\"")).unwrap();
+        let output = fixture.leaf().args(["config", "check"]).output().unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success());
+        assert!(error.contains(key), "{error}");
+        assert!(error.contains("hex color"), "{error}");
+    }
+}
+
+#[test]
 fn home_config_is_used_when_xdg_is_unset_or_empty() {
     let fixture = Fixture::new();
     let path = fixture.0.join("home/.config/leaf/config.toml");

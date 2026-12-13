@@ -463,6 +463,9 @@ struct App {
     /// Text to put on the system clipboard after the next draw.
     copy: Option<String>,
     paint: Paint,
+    terminal_paint: Paint,
+    custom_background: bool,
+    custom_ink: bool,
     pixels: Option<Pixels>,
     /// Braille dots even where pictures could be shown.
     dots: bool,
@@ -567,6 +570,9 @@ impl App {
             clipboard: Vec::new(),
             copy: None,
             paint,
+            terminal_paint: paint,
+            custom_background: false,
+            custom_ink: false,
             pixels,
             dots: false,
             scroll: Scroll::Pan,
@@ -575,6 +581,23 @@ impl App {
             blurry: false,
             send,
             quit: false,
+        }
+    }
+
+    fn configure_colors(&mut self, config: &crate::config::BoardConfig) {
+        self.paint = self.terminal_paint;
+        self.custom_background = config.background.is_some();
+        self.custom_ink = self.custom_background || config.foreground.is_some();
+        if let Some(paper) = config.background {
+            self.paint.paper = paper;
+            self.paint.ink = if crate::theme::is_light(paper) {
+                [30, 30, 30]
+            } else {
+                [220, 220, 220]
+            };
+        }
+        if let Some(ink) = config.foreground {
+            self.paint.ink = ink;
         }
     }
 
@@ -2121,13 +2144,16 @@ impl App {
             spans.push(Span::styled(label, style));
         }
         let (ink, ink_color) = match self.color {
-            Some(hue) => (hue.name(), self.screen_color(&hex(hue.ink()))),
+            Some(hue) => (
+                hue.name(),
+                Self::color_for_screen(&hex(hue.ink()), self.terminal_paint, false),
+            ),
             None => ("ink", Color::Reset),
         };
         let (bg, bg_color) = match self.fill_style {
             Some(_) => (
                 self.fill_hue.map_or("gray", Hue::name),
-                self.screen_color(pale(self.fill_hue)),
+                Self::color_for_screen(pale(self.fill_hue), self.terminal_paint, false),
             ),
             None => ("none", Color::Reset),
         };
@@ -2175,13 +2201,17 @@ impl App {
         f.render_widget(Paragraph::new(Line::from(spans)), area);
     }
 
-    /// A board color as a terminal color: near-black ink is the terminal's
-    /// own text color.
+    /// Near-black ink keeps the terminal's text color unless a board color
+    /// override requires explicit ink.
     fn screen_color(&self, css: &str) -> Color {
-        if boardsvg::is_ink(css) {
+        Self::color_for_screen(css, self.paint, self.custom_ink)
+    }
+
+    fn color_for_screen(css: &str, paint: Paint, explicit_ink: bool) -> Color {
+        if !explicit_ink && boardsvg::is_ink(css) {
             return Color::Reset;
         }
-        match boardsvg::shade(css, self.paint) {
+        match boardsvg::shade(css, paint) {
             Some([r, g, b]) => Color::Rgb(r, g, b),
             None => Color::Reset,
         }
@@ -2329,7 +2359,14 @@ impl App {
             Gesture::Drawing { element, .. } => self.screen_color(&element.color),
             _ => Color::Reset,
         };
+        let background = if self.custom_background {
+            let [r, g, b] = self.paint.paper;
+            Color::Rgb(r, g, b)
+        } else {
+            Color::Reset
+        };
         let canvas = Canvas::default()
+            .background_color(background)
             .marker(Marker::Braille)
             .x_bounds([window.x0, window.x1])
             .y_bounds([-window.y1, -window.y0])
@@ -3022,6 +3059,7 @@ pub(crate) fn run(
     path: PathBuf,
     snapshot: (Board, BoardVersion),
     keys: Keymap<BoardAction>,
+    config: crate::config::BoardConfig,
 ) -> io::Result<()> {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -3064,6 +3102,7 @@ pub(crate) fn run(
     });
     let mut app = App::new(path, snapshot, paint, pixels, send);
     app.keys = keys;
+    app.configure_colors(&config);
     let result = setup.and_then(|()| event_loop(&mut app, &mut terminal));
     if let Some(Pixels {
         kitty: Some(kitty), ..
@@ -3252,6 +3291,60 @@ mod tests {
 
     fn press(app: &mut App, code: KeyCode) {
         app.key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn custom_board_colors_keep_terminal_defaults_and_contrast() {
+        use crate::config::BoardConfig;
+
+        let path = temp("colors");
+        let (mut app, _) = app(&path);
+        app.configure_colors(&BoardConfig::default());
+        assert_eq!(app.paint, PAINT);
+        assert_eq!(app.screen_color(INK), Color::Reset);
+
+        app.configure_colors(&BoardConfig {
+            background: Some([255, 255, 255]),
+            foreground: None,
+        });
+        assert_eq!(app.paint.paper, [255, 255, 255]);
+        assert_eq!(app.screen_color(INK), Color::Rgb(30, 30, 30));
+        assert_eq!(app.terminal_paint, PAINT);
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(0, 1)].bg, Color::Rgb(255, 255, 255));
+        assert_eq!(buffer[(0, 0)].bg, Color::Reset);
+        assert_eq!(buffer[(0, 29)].bg, Color::Reset);
+
+        let svg = boardsvg::svg(
+            &app.board,
+            app.view.window(app.canvas),
+            (110, 30),
+            app.paint,
+            &Overlay::default(),
+        );
+        assert!(svg.contains("fill=\"#ffffff\""));
+
+        app.configure_colors(&BoardConfig {
+            background: Some([20, 20, 20]),
+            foreground: None,
+        });
+        assert_eq!(app.screen_color(INK), Color::Rgb(220, 220, 220));
+
+        app.configure_colors(&BoardConfig {
+            background: None,
+            foreground: Some([1, 2, 3]),
+        });
+        assert_eq!(app.paint.paper, PAINT.paper);
+        assert_eq!(app.screen_color(INK), Color::Rgb(1, 2, 3));
+        assert!(!app.custom_background);
+
+        app.configure_colors(&BoardConfig {
+            background: Some([255, 255, 255]),
+            foreground: Some([10, 20, 30]),
+        });
+        assert_eq!(app.screen_color(INK), Color::Rgb(10, 20, 30));
     }
 
     #[test]

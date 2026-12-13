@@ -169,6 +169,10 @@ layout = "inline"   # "split" or "inline"; left out, a diff opens in the layout 
 wrap = false        # wrap long code lines when a diff opens, default false
 auto_refresh = true # refresh open diffs in the background, default true
 
+[board]
+# background = "#ffffff"   # canvas paper; defaults to the terminal background
+# foreground = "#1e1e1e"   # ink; defaults to contrasting ink for custom paper
+
 [outline]
 width = 40   # the outline sidebar's width when it opens, 20 through 80, default 32
 
@@ -267,6 +271,8 @@ leaf board [file.excalidraw]
 ```
 
 An Excalidraw-compatible board in the terminal. `@` asks your agent, which draws by editing the file; its changes appear live. `E` exports SVG and PNG. In Rex, **Leaf: Open Whiteboard** in the command palette starts one in the pane's folder.
+
+Set `[board] background` and optionally `foreground` in `config.toml` to customize the canvas without changing the terminal. Both accept `#RRGGBB` colors. With only a background set, ink is chosen to contrast with it; with neither set, the board uses the terminal theme. These settings affect the interactive board, not the exported image or the Excalidraw file.
 
 If the file changes on disk while you edit, leaf keeps that file and switches to a separate `.excalidraw` draft beside it. The footer names the draft, and leaf prints its path when you quit. If the draft can't be written, make the board's folder writable and press `q` to retry and quit.
 

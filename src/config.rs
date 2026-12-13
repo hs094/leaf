@@ -56,6 +56,7 @@ pub struct Config {
     pub diff: DiffConfig,
     pub outline: OutlineConfig,
     pub plan: PlanConfig,
+    pub board: BoardConfig,
     #[serde(deserialize_with = "keys_with_layout")]
     pub keys: KeysConfig,
     pub simulator: SimulatorConfig,
@@ -73,6 +74,29 @@ impl Config {
             .map(crate::translate::Settings::engine)
             .transpose()
     }
+}
+
+/// Optional colors for the whiteboard, independent of the terminal theme.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BoardConfig {
+    #[serde(deserialize_with = "board_color")]
+    pub background: Option<crate::mono::Rgb>,
+    #[serde(deserialize_with = "board_color")]
+    pub foreground: Option<crate::mono::Rgb>,
+}
+
+fn board_color<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::mono::Rgb>, D::Error> {
+    let color = String::deserialize(deserializer)?;
+    if color
+        .strip_prefix('#')
+        .is_some_and(|digits| digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Ok(crate::boardsvg::parse_color(&color));
+    }
+    Err(serde::de::Error::custom("expected a hex color like #ffffff"))
 }
 
 /// An agent CLI added or customized with `[[agents]]`.
@@ -580,6 +604,31 @@ impl KeysConfig {
 #[cfg(test)]
 mod tests {
     use super::{Config, simulator_enabled_in, table_name, with_simulator_enabled};
+
+    #[test]
+    fn board_colors_are_optional_and_validate_hex() {
+        let config: Config = toml::from_str("").unwrap();
+        assert_eq!(config.board.background, None);
+        assert_eq!(config.board.foreground, None);
+
+        let config: Config = toml::from_str(
+            "[board]\nbackground = \"#fFffFF\"\nforeground = \"#1e1e1e\"",
+        )
+        .unwrap();
+        assert_eq!(config.board.background, Some([255, 255, 255]));
+        assert_eq!(config.board.foreground, Some([30, 30, 30]));
+
+        let config: Config = toml::from_str("[board]\nforeground = \"#123456\"").unwrap();
+        assert_eq!(config.board.background, None);
+        assert_eq!(config.board.foreground, Some([18, 52, 86]));
+
+        for key in ["background", "foreground"] {
+            for invalid in ["white", "#fff", "#12345678", "#gggggg", "123456"] {
+                let config = format!("[board]\n{key} = \"{invalid}\"");
+                assert!(toml::from_str::<Config>(&config).is_err(), "{config}");
+            }
+        }
+    }
 
     #[test]
     fn simulator_rejects_timeouts_beyond_scrcpy_range_and_protocol_overrides() {
